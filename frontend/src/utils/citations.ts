@@ -8,7 +8,7 @@ export function extractCitedIds(answerText: string): Set<number> {
 }
 
 export function renderAnswerWithCitations(answerText: string): string {
-  return answerText.replace(
+  return escapeHtml(answerText).replace(
     /\[(\d+)\]/g,
     '<sup><a href="#" class="citation-link" data-citation="$1">[$1]</a></sup>',
   )
@@ -83,11 +83,11 @@ function escapeRegExp(value: string): string {
   return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
 }
 
-// 根据相似度分数返回对应的颜色，分数 >= 0.7 返回绿色，分数 >= 0.4 返回橙色，否则返回灰色
+// 根据相似度分数返回对应的灰度层级：高相关深墨黑、中等中灰、低相关浅灰
 export function scoreColor(score: number): string {
-  if (score >= 0.7) return '#2f6f5e'
-  if (score >= 0.4) return '#c28b1c'
-  return '#8a968f'
+  if (score >= 0.7) return '#161615'
+  if (score >= 0.4) return '#6f6e69'
+  return '#b4b3ad'
 }
 
 // 根据相似度分数计算对应的进度条宽度，分数乘以 100 并四舍五入后返回百分比字符串

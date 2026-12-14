@@ -1,6 +1,8 @@
 <script setup lang="ts">
 import { computed, onUnmounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
+import { FolderOpenOutlined } from '@ant-design/icons-vue'
+import { useKnowledgeBasesStore } from '../composables/useKnowledgeBases'
 import { useDocuments } from '../composables/useDocuments'
 import { useQA } from '../composables/useQA'
 import { useConversation } from '../composables/useConversation'
@@ -10,8 +12,12 @@ import type { Conversation, RagStrategy } from '../types'
 
 const route = useRoute()
 const router = useRouter()
+const kbStore = useKnowledgeBasesStore()
 
 const kbId = computed(() => (route.params.kbId as string) || '')
+const currentKb = computed(() =>
+  kbStore.knowledgeBases.value.find((item) => item.id === kbId.value) ?? null,
+)
 
 const docs = useDocuments(kbId)
 const qa = useQA(kbId, docs.indexedCount)
@@ -22,7 +28,6 @@ const enableWebSearch = ref(false)
 
 const conv = useConversation(kbId, docs.indexedCount, topK, strategy, enableWebSearch)
 
-// KB 切换时加载文档
 watch(
   () => route.params.kbId,
   async (id) => {
@@ -52,19 +57,35 @@ const deleteConversation = async (item: Conversation) => {
     } else {
       conv.loadConversations()
     }
-  } catch { /* ignore */ }
+  } catch {
+    // ignore
+  }
 }
 
-onUnmounted(() => docs.stopPolling())
+onUnmounted(() => {
+  conv.stop()
+  docs.stopPolling()
+})
 </script>
 
 <template>
-  <div class="workspace-nav">
-    <span class="workspace-nav-title">问答</span>
-    <a-button type="text" @click="router.push(`/${kbId}/documents`)">
-      管理文档 →
-    </a-button>
-  </div>
+  <header class="workspace-nav">
+    <div class="workspace-nav-left">
+      <strong class="workspace-kb-name">{{ currentKb?.name || '知识库' }}</strong>
+      <span class="workspace-nav-sep">/</span>
+      <span class="workspace-nav-title">对话</span>
+    </div>
+
+    <div class="workspace-nav-right">
+      <a-button type="default" size="small" @click="router.push(`/${kbId}/documents`)">
+        <template #icon><FolderOpenOutlined /></template>
+        文档
+        <span v-if="docs.documentTotal.value > 0" class="nav-count-badge">
+          {{ docs.documentTotal.value }}
+        </span>
+      </a-button>
+    </div>
+  </header>
 
   <DebugPanel
     :selectedKnowledgeBaseId="kbId"
@@ -75,6 +96,7 @@ onUnmounted(() => docs.stopPolling())
     :convAsking="conv.asking.value"
     :convStreaming="conv.streaming.value"
     :convStreamingAnswer="conv.streamingAnswer.value"
+    :convQuestionError="conv.questionError.value"
     :convMessagesRef="conv.messagesRef.value"
     :topK="topK"
     :strategy="strategy"
@@ -88,19 +110,23 @@ onUnmounted(() => docs.stopPolling())
     :conversations="conv.conversations.value"
     :conversationId="conv.conversationId.value"
     :loadingConversations="conv.loadingConversations.value"
-    @update:qaActiveTab="(v: string) => qa.qaActiveTab.value = v"
-    @update:strategy="(v: RagStrategy) => strategy = v"
-    @update:enableWebSearch="(v: boolean) => enableWebSearch = v"
+    @update:qaActiveTab="(v: string) => (qa.qaActiveTab.value = v)"
+    @update:strategy="(v: RagStrategy) => (strategy = v)"
+    @update:enableWebSearch="(v: boolean) => (enableWebSearch = v)"
     @selectConversation="selectConversation"
+    @renameConversation="conv.renameConversation"
     @deleteConversation="deleteConversation"
     @refreshConversations="conv.loadConversations"
-    @update:convInput="(v: string) => conv.input.value = v"
-    @update:topK="(v: number) => topK = v"
+    @update:convInput="(v: string) => (conv.input.value = v)"
+    @update:topK="(v: number) => (topK = v)"
     @convAsk="conv.ask"
+    @convStop="conv.stop"
+    @convRegenerate="conv.regenerate"
     @convClear="conv.clear"
     @convSubmitRating="(id: string, r: number) => conv.updateLocalRating(id, r)"
     @convSwitchConversation="(id: string) => conv.loadConversation(id)"
     @convNewConversation="newConversation"
     @convDeleteConversation="(id: string) => deleteConversation({ id } as Conversation)"
+    @goDocuments="router.push(`/${kbId}/documents`)"
   />
 </template>

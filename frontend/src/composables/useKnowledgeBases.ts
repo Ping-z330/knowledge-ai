@@ -1,21 +1,30 @@
-import { computed, ref } from 'vue'
+import { computed, inject, provide, ref, type InjectionKey } from 'vue'
 import { message } from 'ant-design-vue'
 import type { KnowledgeBase } from '../types'
 import { api } from '../utils/api'
 
+export type KnowledgeBasesStore = ReturnType<typeof useKnowledgeBases>
+
+const KB_STORE_KEY: InjectionKey<KnowledgeBasesStore> = Symbol('knowledge-bases-store')
+
+export function provideKnowledgeBasesStore(store: KnowledgeBasesStore) {
+  provide(KB_STORE_KEY, store)
+}
+
+export function useKnowledgeBasesStore(): KnowledgeBasesStore {
+  return inject(KB_STORE_KEY, () => useKnowledgeBases(), true)
+}
+
 export function useKnowledgeBases() {
-  // 核心状态
-  // 所有数据库数据，渲染列表
   const knowledgeBases = ref<KnowledgeBase[]>([])
-  // 当前选中的知识库，确定操作目标
   const selectedId = ref('')
   const loading = ref(false)
+  const loaded = ref(false)
   const creating = ref(false)
-  // 搜索关键词，控制过滤
+  const updating = ref(false)
   const kbSearch = ref('')
   const createForm = ref({ name: '', description: '' })
 
-  // 客户端过滤（名称+描述匹配）
   const filtered = computed(() => {
     const s = kbSearch.value.trim().toLowerCase()
     if (!s) return knowledgeBases.value
@@ -30,7 +39,6 @@ export function useKnowledgeBases() {
     knowledgeBases.value.find((item) => item.id === selectedId.value) ?? null,
   )
 
-  // 覆盖knowledgebases
   const load = async () => {
     loading.value = true
     try {
@@ -38,10 +46,10 @@ export function useKnowledgeBases() {
       knowledgeBases.value = data
     } finally {
       loading.value = false
+      loaded.value = true
     }
   }
 
-  // 插入列表头部+自动选中
   const create = async () => {
     if (!createForm.value.name.trim()) return
     creating.value = true
@@ -53,14 +61,32 @@ export function useKnowledgeBases() {
       knowledgeBases.value = [data, ...knowledgeBases.value]
       createForm.value = { name: '', description: '' }
       selectedId.value = data.id
-      message.success(`已创建知识库「${data.name}」`)
+      message.success(`已新建知识库「${data.name}」`)
       return data
     } finally {
       creating.value = false
     }
   }
 
-  // 过滤掉删除的知识库，并清空选中状态
+  const update = async (id: string, name: string, description: string) => {
+    const cleanName = name.trim()
+    if (!id || !cleanName) return null
+    updating.value = true
+    try {
+      const { data } = await api.patch<KnowledgeBase>(`/knowledge-bases/${id}`, {
+        name: cleanName,
+        description: description.trim(),
+      })
+      knowledgeBases.value = knowledgeBases.value.map((kb) =>
+        kb.id === id ? data : kb,
+      )
+      message.success(`已更新知识库「${data.name}」`)
+      return data
+    } finally {
+      updating.value = false
+    }
+  }
+
   const remove = async (item: KnowledgeBase) => {
     try {
       await api.delete(`/knowledge-bases/${item.id}`)
@@ -77,12 +103,15 @@ export function useKnowledgeBases() {
     selectedId,
     selected,
     loading,
+    loaded,
     creating,
+    updating,
     kbSearch,
     createForm,
     filtered,
     load,
     create,
+    update,
     remove,
   }
 }

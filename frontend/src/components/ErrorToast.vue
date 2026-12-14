@@ -56,13 +56,14 @@ onUnmounted(() => window.removeEventListener('app-error', handleError))
   display: flex;
   align-items: flex-start;
   gap: 8px;
-  padding: 12px 16px;
-  background: #b42318;
-  color: #fff;
-  border-radius: 8px;
+  padding: 11px 16px;
+  background: #161615;
+  color: #f7f7f5;
+  border: 1px solid #2e2e2b;
+  border-radius: 6px;
   font-size: 13px;
   line-height: 1.55;
-  box-shadow: 0 8px 24px rgba(180, 35, 24, 0.3);
+  box-shadow: 0 6px 20px rgba(22, 22, 21, 0.16);
   pointer-events: auto;
   cursor: pointer;
 }
@@ -70,6 +71,7 @@ onUnmounted(() => window.removeEventListener('app-error', handleError))
   flex-shrink: 0;
   margin-top: 2px;
   font-size: 14px;
+  color: #f87171;
 }
 .toast-fade-enter-active { transition: all 0.3s ease; }
 .toast-fade-leave-active { transition: all 0.3s ease; }

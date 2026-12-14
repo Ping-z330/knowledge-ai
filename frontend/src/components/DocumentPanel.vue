@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { computed } from 'vue'
 import type { UploadProps } from 'ant-design-vue'
 import { message } from 'ant-design-vue'
 import {
@@ -7,6 +8,7 @@ import {
 } from '@ant-design/icons-vue'
 import type { DocumentItem, KnowledgeBase } from '../types'
 import { getDocumentStatusMeta } from '../composables/useDocuments'
+import { api, extractApiError } from '../utils/api'
 import { formatDate } from '../utils/format'
 
 const props = defineProps<{
@@ -29,6 +31,7 @@ const props = defineProps<{
   filterOptions: { label: string; value: string }[]
   selectAll: boolean
   indexedCount: number
+  previewDocumentId?: string
 }>()
 
 const emit = defineEmits<{
@@ -39,6 +42,7 @@ const emit = defineEmits<{
   refresh: []
   goPage: [page: number]
   toggleSelect: [id: string]
+  previewDocument: [item: DocumentItem]
   parseDocument: [item: DocumentItem]
   indexDocument: [item: DocumentItem]
   removeDocument: [item: DocumentItem]
@@ -50,33 +54,45 @@ const emit = defineEmits<{
   cancelSelect: []
 }>()
 
-const uploadProps: UploadProps = {
+const uploadProps = computed<UploadProps>(() => ({
   name: 'file',
   multiple: true,
   showUploadList: false,
   accept: '.pdf,.docx,.md,.txt',
-  action: props.selectedKnowledgeBaseId
-    ? `/api/knowledge-bases/${props.selectedKnowledgeBaseId}/documents`
-    : '',
   disabled: !props.selectedKnowledgeBaseId,
-  async onChange(info) {
-    if (info.file.status === 'done') {
-      message.success(`「${info.file.name}」上传成功`)
+  async customRequest(options) {
+    const kbId = props.selectedKnowledgeBaseId
+    if (!kbId) {
+      options.onError?.(new Error('请先选择知识库'))
+      return
+    }
+    const file = options.file as File
+    const formData = new FormData()
+    formData.append('file', file)
+    try {
+      const { data } = await api.post(
+        `/knowledge-bases/${kbId}/documents`,
+        formData,
+        { params: { auto_process: true } },
+      )
+      options.onSuccess?.(data)
+      message.success(`「${file.name}」已上传，正在自动解析与索引`)
       emit('refresh')
-    } else if (info.file.status === 'error') {
-      message.error(`「${info.file.name}」上传失败`)
+    } catch (error) {
+      const detail = extractApiError(error)
+      options.onError?.(error instanceof Error ? error : new Error(detail))
+      message.error(`「${file.name}」上传失败：${detail}`)
     }
   },
-}
+}))
 </script>
 
 <template>
   <section class="panel documents-panel">
-    <div class="panel-head">
-      <div>
-        <h3>文档管理</h3>
-        <p>PDF / Word / Markdown / TXT · 支持多文件上传</p>
-      </div>
+    <div class="panel-head doc-panel-head">
+      <a-button size="small" type="text" class="doc-upload-toggle" @click="emit('update:uploadZoneVisible', !uploadZoneVisible)">
+        {{ uploadZoneVisible ? '收起上传区' : '展开上传区' }}
+      </a-button>
       <div class="panel-actions">
         <a-button :loading="batchParsing" :disabled="!selectedKnowledgeBaseId" @click="emit('parsePending')">
           解析待处理
@@ -87,7 +103,7 @@ const uploadProps: UploadProps = {
         <a-button :loading="reindexingAll" :disabled="!selectedKnowledgeBaseId" @click="emit('reindexAll')">
           重建索引
         </a-button>
-        <a-tooltip title="刷新文档列表">
+        <a-tooltip title="刷新">
           <a-button class="icon-only-button" @click="emit('refresh')">
             <template #icon><ReloadOutlined /></template>
           </a-button>
@@ -95,22 +111,16 @@ const uploadProps: UploadProps = {
       </div>
     </div>
 
-    <div class="upload-toggle-row">
-      <a-button size="small" type="text" @click="emit('update:uploadZoneVisible', !uploadZoneVisible)">
-        {{ uploadZoneVisible ? '收起上传区' : '展开上传区' }}
-      </a-button>
-    </div>
     <a-upload-dragger v-if="uploadZoneVisible" v-bind="uploadProps" class="upload-zone">
       <p class="ant-upload-drag-icon"><InboxOutlined /></p>
-      <p class="ant-upload-text">拖拽或点击上传一个或多个文档</p>
-      <p class="ant-upload-hint">上传后可批量解析和索引</p>
+      <p class="ant-upload-text">拖拽或点击上传（PDF / DOCX / MD / TXT）</p>
     </a-upload-dragger>
 
     <div class="document-toolbar">
       <a-input-search
         :value="documentSearch"
         allow-clear
-        placeholder="搜索文件名或类型"
+        placeholder="搜索文件名"
         @update:value="emit('update:documentSearch', $event)"
       />
       <a-select
@@ -142,9 +152,41 @@ const uploadProps: UploadProps = {
       </div>
 
       <div class="document-list">
-        <article v-for="item in filtered" :key="item.id" class="document-row">
+        <article
+          v-for="item in filtered"
+          :key="item.id"
+          class="document-row"
+          :class="{ 'is-previewing': item.id === previewDocumentId }"
+        >
           <div class="document-left">
             <a-checkbox :checked="selectedIds.has(item.id)" @change="emit('toggleSelect', item.id)" />
+          </div>
+
+          <div class="document-main">
+            <FileSearchOutlined class="file-icon" />
+            <div class="document-meta">
+              <a-tooltip v-if="item.parse_status === 'parsed'" title="点击预览文档内容">
+                <h4
+                  class="doc-title-clickable"
+                  @click="emit('previewDocument', item)"
+                >
+                  {{ item.filename }}
+                </h4>
+              </a-tooltip>
+              <h4 v-else>{{ item.filename }}</h4>
+              <p>{{ formatDate(item.created_at) }}</p>
+              <p v-if="item.error_message" class="error-text">{{ item.error_message }}</p>
+            </div>
+          </div>
+
+          <div class="document-right">
+            <a-tooltip :title="getDocumentStatusMeta(item).detail">
+              <a-tag class="document-status-pill" :color="getDocumentStatusMeta(item).tone">
+                <component :is="getDocumentStatusMeta(item).icon" />
+                {{ getDocumentStatusMeta(item).label }}
+              </a-tag>
+            </a-tooltip>
+
             <div class="document-actions">
               <a-tooltip title="解析文档">
                 <a-button size="small"
@@ -171,27 +213,9 @@ const uploadProps: UploadProps = {
               </a-popconfirm>
             </div>
           </div>
-
-          <div class="document-right">
-            <div class="document-main">
-              <FileSearchOutlined class="file-icon" />
-              <div class="document-meta">
-                <h4>{{ item.filename }}</h4>
-                <p>{{ item.content_type }} · {{ formatDate(item.created_at) }}</p>
-                <p v-if="item.error_message" class="error-text">{{ item.error_message }}</p>
-              </div>
-            </div>
-
-            <a-tooltip :title="getDocumentStatusMeta(item).detail">
-              <a-tag class="document-status-pill" :color="getDocumentStatusMeta(item).tone">
-                <component :is="getDocumentStatusMeta(item).icon" />
-                {{ getDocumentStatusMeta(item).label }}
-              </a-tag>
-            </a-tooltip>
-          </div>
         </article>
 
-        <a-empty v-if="!documents.length" description="上传第一份文档开始构建知识库" />
+        <a-empty v-if="!documents.length" description="暂无文档" />
         <a-empty v-else-if="!filtered.length" description="没有匹配的文档" />
 
         <div v-if="documentTotal > documentPageSize" class="pagination-row">

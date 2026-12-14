@@ -20,6 +20,19 @@ export type DocumentItem = {
   updated_at: string
 }
 
+export type DocumentChunk = {
+  id: string
+  knowledge_base_id: string
+  document_id: string
+  chunk_index: number
+  text: string
+  source_label: string
+  page_number: number | null
+  section_title: string | null
+  vector_id: string | null
+  created_at: string
+}
+
 export type AnswerSource = {
   citation: number
   vector_id: string

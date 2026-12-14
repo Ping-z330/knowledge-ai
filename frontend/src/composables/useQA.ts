@@ -30,6 +30,15 @@ export function useQA(selectedKnowledgeBaseId: Ref<string>, indexedCount: Ref<nu
   const agenticSubQueryTraces = ref<SubQueryTrace[]>([])
   const enableWebSearch = ref(false)
 
+  let activeAbortController: AbortController | null = null
+
+  const stopStreaming = () => {
+    if (activeAbortController) {
+      activeAbortController.abort()
+      activeAbortController = null
+    }
+  }
+
   const qaPage = ref(1)
   const qaPageSize = 20
   const qaTotal = ref(0)
@@ -119,6 +128,9 @@ export function useQA(selectedKnowledgeBaseId: Ref<string>, indexedCount: Ref<nu
     agenticSubQueries.value = []
     agenticSubQueryTraces.value = []
     strategyUsed.value = ''
+    activeAbortController?.abort()
+    const controller = new AbortController()
+    activeAbortController = controller
     try {
       const token: string | null = getToken()
       const body: Record<string, unknown> = {
@@ -134,17 +146,18 @@ export function useQA(selectedKnowledgeBaseId: Ref<string>, indexedCount: Ref<nu
         `/api/knowledge-bases/${selectedKnowledgeBaseId.value}/questions/stream`,
         body,
         token ?? undefined,
+        controller.signal,
       )) {
         if (event.type === 'status') {
           strategyUsed.value = event.strategy as 'standard' | 'agentic'
           agenticStatus.value =
-            strategyUsed.value === 'agentic' ? 'Agentic 检索完成' : '直接检索完成'
+            strategyUsed.value === 'agentic' ? '深度检索完成' : '检索完成'
         } else if (event.type === 'trace') {
           agenticRounds.value = (event.retrieval_rounds as number) ?? 0
           agenticScore.value = (event.context_score as number) ?? null
           agenticSubQueries.value = (event.sub_queries as string[]) ?? []
           agenticSubQueryTraces.value = (event.sub_query_traces as SubQueryTrace[]) ?? []
-          if (event.fallback_from) agenticStatus.value = 'Agentic 失败，已降级为标准检索'
+          if (event.fallback_from) agenticStatus.value = '深度检索异常，已切换快速检索'
         } else if (event.type === 'sources') {
           retrievalResults.value = (event.sources as AnswerSource[]).map((s) => ({
             vector_id: s.vector_id, text: s.text, score: s.score, metadata: s.metadata,
@@ -168,10 +181,26 @@ export function useQA(selectedKnowledgeBaseId: Ref<string>, indexedCount: Ref<nu
         }
       }
     } catch (error) {
-      retrievalResults.value = []
-      streaming.value = false
-      questionError.value = error instanceof Error ? error.message : '流式请求失败'
+      if (error instanceof DOMException && error.name === 'AbortError') {
+        streaming.value = false
+        if (streamingAnswer.value) {
+          answer.value = {
+            question: question.value.trim(),
+            answer: `${streamingAnswer.value}\n\n（已停止生成）`,
+            sources: retrievalResults.value.map((r, i) => ({
+              citation: i + 1, vector_id: r.vector_id, text: r.text, score: r.score, metadata: r.metadata,
+            })),
+          }
+        }
+      } else {
+        retrievalResults.value = []
+        streaming.value = false
+        questionError.value = error instanceof Error ? error.message : '流式请求失败'
+      }
     } finally {
+      if (activeAbortController === controller) {
+        activeAbortController = null
+      }
       asking.value = false
       if (streaming.value && !questionError.value) {
         answer.value = {
@@ -241,7 +270,7 @@ export function useQA(selectedKnowledgeBaseId: Ref<string>, indexedCount: Ref<nu
     retrievalQuery, retrievalSummary,
     strategy, strategyUsed, agenticStatus, agenticRounds, agenticScore,
     agenticSubQueries, agenticSubQueryTraces, enableWebSearch,
-    loadHistory, retrieveOnly, askQuestion, submitRating,
+    loadHistory, retrieveOnly, askQuestion, stopStreaming, submitRating,
     selectHistoryItem, deleteHistoryItem, goQaPage,
   }
 }

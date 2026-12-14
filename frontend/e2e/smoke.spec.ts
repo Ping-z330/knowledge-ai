@@ -2,10 +2,12 @@ import { expect, test } from '@playwright/test'
 
 test.describe('Knowledge Agent — Smoke Tests', () => {
 
-  test('welcome page loads', async ({ page }) => {
+  test('landing page opens workspace or empty onboarding', async ({ page }) => {
     await page.goto('/')
-    await expect(page.locator('.dashboard-hero')).toBeVisible()
-    await expect(page.locator('.dashboard-hero-text h2')).toHaveText('Knowledge Agent')
+    // 有知识库时自动进入工作区，无知识库时展示极简空态引导
+    const workspaceTitle = page.locator('.workspace-nav-title')
+    const onboarding = page.locator('.empty-onboarding')
+    await expect(workspaceTitle.or(onboarding)).toBeVisible()
   })
 
   test('create knowledge base', async ({ page }) => {
@@ -19,8 +21,8 @@ test.describe('Knowledge Agent — Smoke Tests', () => {
     await page.locator('.ant-modal input').fill(name)
     await page.locator('.ant-modal .ant-btn-primary').click()
 
-    // 等待跳转到问答页
-    await expect(page.locator('.workspace-nav-title')).toHaveText('问答')
+    // 等待跳转到对话页
+    await expect(page.locator('.workspace-nav-title')).toHaveText('对话')
     // 确认侧栏出现刚创建的知识库
     await expect(page.locator('.kb-item.active')).toBeVisible()
   })
@@ -34,7 +36,7 @@ test.describe('Knowledge Agent — Smoke Tests', () => {
       return
     }
     await kbItem.click()
-    await expect(page.locator('.workspace-nav-title')).toHaveText('问答')
+    await expect(page.locator('.workspace-nav-title')).toHaveText('对话')
 
     // 默认显示对话 tab
     await expect(page.locator('.ant-tabs-tab-active')).toContainText('对话')
@@ -80,11 +82,11 @@ test.describe('Knowledge Agent — Smoke Tests', () => {
     }
     await kbItem.click()
 
-    // 点击「管理文档 →」
-    await page.locator('text=管理文档').click()
+    // 点击顶栏「文档」按钮
+    await page.locator('.workspace-nav-right button').click()
     await expect(page).toHaveURL(/\/documents$/)
     await expect(page.locator('.document-toolbar')).toBeVisible()
-    await expect(page.locator('.panel-head h3')).toContainText('文档管理')
+    await expect(page.locator('.workspace-nav-title')).toContainText('文档')
   })
 
   test('mobile sidebar toggle', async ({ page }) => {

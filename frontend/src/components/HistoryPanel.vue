@@ -1,5 +1,11 @@
 <script setup lang="ts">
-import { MessageOutlined, DeleteOutlined, ReloadOutlined, PlusOutlined } from '@ant-design/icons-vue'
+import { ref } from 'vue'
+import {
+  DeleteOutlined,
+  EditOutlined,
+  MessageOutlined,
+  ReloadOutlined,
+} from '@ant-design/icons-vue'
 import type { Conversation } from '../types'
 import { formatDate } from '../utils/format'
 
@@ -11,25 +17,38 @@ defineProps<{
 
 const emit = defineEmits<{
   select: [item: Conversation]
+  rename: [convId: string, title: string]
   delete: [item: Conversation]
   refresh: []
   newConversation: []
 }>()
+
+const renameModalOpen = ref(false)
+const renameTargetId = ref('')
+const renameTitle = ref('')
+
+const openRename = (conv: Conversation) => {
+  renameTargetId.value = conv.id
+  renameTitle.value = conv.title || ''
+  renameModalOpen.value = true
+}
+
+const confirmRename = () => {
+  if (!renameTargetId.value || !renameTitle.value.trim()) return
+  emit('rename', renameTargetId.value, renameTitle.value.trim())
+  renameModalOpen.value = false
+}
 </script>
 
 <template>
   <div class="history-block history-block-tab">
     <div class="history-head">
-      <div><h4>对话列表</h4><p>{{ conversations.length ? `${conversations.length} 个对话` : '开始一段新对话' }}</p></div>
-      <div class="history-head-actions">
-        <a-button size="small" type="primary" @click="emit('newConversation')">
-          <template #icon><PlusOutlined /></template>
-          新对话
-        </a-button>
-        <a-button size="small" @click="emit('refresh')">
+      <span class="history-count">{{ conversations.length }} 个对话</span>
+      <a-tooltip title="刷新">
+        <a-button size="small" type="text" @click="emit('refresh')">
           <template #icon><ReloadOutlined /></template>
         </a-button>
-      </div>
+      </a-tooltip>
     </div>
 
     <a-spin :spinning="loading">
@@ -48,26 +67,56 @@ const emit = defineEmits<{
               <small>{{ formatDate(conv.updated_at || conv.created_at) }}</small>
             </div>
           </div>
-          <a-popconfirm title="删除这段对话？" @confirm.stop="emit('delete', conv)">
-            <a-button size="small" danger @click.stop>
-              <template #icon><DeleteOutlined /></template>
-            </a-button>
-          </a-popconfirm>
+          <div class="history-row-actions" @click.stop>
+            <a-tooltip title="重命名">
+              <a-button size="small" type="text" @click="openRename(conv)">
+                <template #icon><EditOutlined /></template>
+              </a-button>
+            </a-tooltip>
+            <a-popconfirm title="删除这段对话？" @confirm.stop="emit('delete', conv)">
+              <a-button size="small" type="text" danger @click.stop>
+                <template #icon><DeleteOutlined /></template>
+              </a-button>
+            </a-popconfirm>
+          </div>
         </article>
 
-        <a-empty v-if="!conversations.length" description="还没有对话记录" />
+        <a-empty v-if="!conversations.length" description="暂无对话" />
       </div>
     </a-spin>
+
+    <a-modal
+      v-model:open="renameModalOpen"
+      title="重命名对话"
+      ok-text="保存"
+      cancel-text="取消"
+      @ok="confirmRename"
+    >
+      <a-input
+        v-model:value="renameTitle"
+        placeholder="对话标题"
+        @press-enter="confirmRename"
+      />
+    </a-modal>
   </div>
 </template>
 
 <style scoped>
-.history-head-actions {
-  display: flex;
-  gap: 6px;
+.history-count {
+  font-family: var(--font-mono);
+  font-size: 12px;
+  color: var(--ink-muted);
 }
+
+.history-row-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
 .history-row.active {
-  background: #f0f7f0;
-  border-color: #2f6f5e;
+  background: var(--paper-subtle);
+  border-color: var(--ink-primary);
 }
 </style>

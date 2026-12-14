@@ -13,6 +13,7 @@ export async function* streamSSE(
   url: string,
   body: Record<string, unknown>,
   token?: string,
+  signal?: AbortSignal,
 ): AsyncGenerator<SSEEvent> {
   const response = await fetch(url, {
     method: 'POST',
@@ -21,6 +22,7 @@ export async function* streamSSE(
       ...(token ? { Authorization: `Bearer ${token}` } : {}),
     },
     body: JSON.stringify(body),
+    signal,
   })
 
   if (!response.ok) {
@@ -42,19 +44,23 @@ export async function* streamSSE(
   const decoder = new TextDecoder()
   let buffer = ''
 
-  while (true) {
-    const { done, value } = await reader.read()
-    if (done) break
-    buffer += decoder.decode(value, { stream: true })
-    const lines = buffer.split('\n')
-    buffer = lines.pop() || ''
-    for (const line of lines) {
-      if (!line.startsWith('data: ')) continue
-      try {
-        yield JSON.parse(line.slice(6))
-      } catch {
-        /* skip malformed SSE frame */
+  try {
+    while (true) {
+      const { done, value } = await reader.read()
+      if (done) break
+      buffer += decoder.decode(value, { stream: true })
+      const lines = buffer.split('\n')
+      buffer = lines.pop() || ''
+      for (const line of lines) {
+        if (!line.startsWith('data: ')) continue
+        try {
+          yield JSON.parse(line.slice(6))
+        } catch {
+          /* skip malformed SSE frame */
+        }
       }
     }
+  } finally {
+    reader.releaseLock()
   }
 }

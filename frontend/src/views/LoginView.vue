@@ -32,13 +32,11 @@ const onSubmit = async () => {
   <a-card class="login-card" :bordered="false">
     <div class="login-header">
       <h1>Knowledge Agent</h1>
-      <p>企业知识库问答系统</p>
     </div>
     <a-form layout="vertical" @submit.prevent="onSubmit">
       <a-form-item label="用户名">
         <a-input
           v-model:value="form.username"
-          placeholder="请输入用户名"
           size="large"
           allow-clear
           @press-enter="onSubmit"
@@ -47,7 +45,6 @@ const onSubmit = async () => {
       <a-form-item label="密码">
         <a-input-password
           v-model:value="form.password"
-          placeholder="请输入密码"
           size="large"
           @press-enter="onSubmit"
         />
@@ -68,8 +65,10 @@ const onSubmit = async () => {
 <style scoped>
 .login-card {
   width: 380px;
-  box-shadow: 0 2px 16px rgba(0, 0, 0, 0.08);
-  border-radius: 12px;
+  background: var(--paper-surface);
+  border: 1px solid var(--border-hairline);
+  box-shadow: var(--shadow-subtle);
+  border-radius: 8px;
 }
 
 .login-header {
@@ -78,15 +77,16 @@ const onSubmit = async () => {
 }
 
 .login-header h1 {
-  font-size: 24px;
-  font-weight: 600;
-  color: #2f6f5e;
-  margin-bottom: 4px;
+  font-size: 22px;
+  font-weight: 650;
+  letter-spacing: -0.02em;
+  color: var(--ink-primary);
+  margin-bottom: 6px;
 }
 
 .login-header p {
-  font-size: 14px;
-  color: #999;
+  font-size: 13px;
+  color: var(--ink-muted);
   margin: 0;
 }
 </style>
