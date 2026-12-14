@@ -26,7 +26,7 @@ from ..services.indexing import (
     invalidate_keyword_index,
     rebuild_keyword_index,
 )
-from ..task_queue import TASK_INDEX, TASK_PARSE
+from ..task_queue import TASK_INDEX, TASK_INGEST, TASK_PARSE
 
 router = APIRouter(
     prefix="/api/knowledge-bases",
@@ -121,6 +121,28 @@ def _run_index_document_task(knowledge_base_id: str, document_id: str) -> None:
             )
 
 
+def _run_ingest_document_task(knowledge_base_id: str, document_id: str) -> None:
+    """串联执行解析与索引：解析成功后自动进入索引阶段。"""
+    _run_parse_document_task(knowledge_base_id, document_id)
+
+    with connection_scope() as connection:
+        document_repository = DocumentRepository(connection)
+        document = document_repository.get(document_id)
+        if (
+            document is None
+            or document["knowledge_base_id"] != knowledge_base_id
+            or document["parse_status"] != "parsed"
+        ):
+            return
+        document_repository.update_index_status(
+            document_id,
+            index_status="running",
+            error_message=None,
+        )
+
+    _run_index_document_task(knowledge_base_id, document_id)
+
+
 # ── 端点 ────────────────────────────────────────────────────────
 
 
@@ -150,6 +172,7 @@ def list_documents(
 def upload_document(
     knowledge_base_id: str,
     file: UploadFile = File(...),
+    auto_process: bool = Query(default=False),
 ) -> dict:
     try:
         filename = validate_upload_filename(file.filename or "")
@@ -163,15 +186,37 @@ def upload_document(
         storage_path = build_storage_path(knowledge_base_id, filename)
         try:
             save_upload_file(file, storage_path)
+        except ValueError as exc:
+            storage_path.unlink(missing_ok=True)
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
         except OSError as exc:
             raise HTTPException(status_code=500, detail="Failed to save upload") from exc
 
-        return DocumentRepository(connection).create_uploaded(
+        repo = DocumentRepository(connection)
+        created = repo.create_uploaded(
             knowledge_base_id=knowledge_base_id,
             filename=filename,
             content_type=file.content_type or "application/octet-stream",
             storage_path=str(storage_path),
         )
+        if auto_process:
+            updated = repo.update_parse_and_index_status(
+                created["id"],
+                parse_status="running",
+                index_status="pending",
+                error_message=None,
+            )
+            if updated is not None:
+                created = updated
+
+    if auto_process:
+        get_tq().enqueue(
+            TASK_INGEST,
+            knowledge_base_id=knowledge_base_id,
+            document_id=created["id"],
+        )
+
+    return created
 
 
 @router.delete(

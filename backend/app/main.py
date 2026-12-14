@@ -1,17 +1,27 @@
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+from datetime import UTC, datetime
 import logging
 import uuid
-from contextlib import asynccontextmanager
-from collections.abc import AsyncIterator
 
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
+from sqlalchemy import select, text, update
 
 from .config import get_settings
-from .database import connection_scope, init_db
+from .database import (
+    chunks_table,
+    connection_scope,
+    dispose_engine,
+    documents_table,
+    init_db,
+    knowledge_bases_table,
+    tasks_table,
+)
 from .logging_config import request_id_var, setup_logging
 from .routers import auth, documents, history, knowledge_bases, qa
 from .dependencies import get_tq
-from .task_queue import TASK_INDEX, TASK_PARSE
+from .task_queue import TASK_INDEX, TASK_INGEST, TASK_PARSE
 
 # 初始化日志记录器
 _logger = logging.getLogger(__name__)
@@ -27,74 +37,88 @@ def _rebuild_all_keyword_indexes() -> None:
             _logger.info("Keyword indexes restored from disk, skipping full rebuild")
             return
 
-        from .database import connect
         from .services.indexing import rebuild_keyword_index
 
-        connection = connect()
-        try:
+        with connection_scope() as connection:
             kb_rows = connection.execute(
-                "SELECT id FROM knowledge_bases"
-            ).fetchall()
+                select(knowledge_bases_table.c.id)
+            ).mappings().all()
             chunk_rows = connection.execute(
-                "SELECT knowledge_base_id FROM chunks GROUP BY knowledge_base_id"
-            ).fetchall()
+                select(chunks_table.c.knowledge_base_id).group_by(
+                    chunks_table.c.knowledge_base_id
+                )
+            ).mappings().all()
             kb_ids = {row["id"] for row in kb_rows}
             indexed_ids = {row["knowledge_base_id"] for row in chunk_rows}
 
             for kb_id in indexed_ids & kb_ids:
-                db_conn = connect()
-                try:
-                    chunk_dicts = db_conn.execute(
-                        """
-                        SELECT
-                            chunks.id, chunks.knowledge_base_id,
-                            chunks.document_id, chunks.chunk_index,
-                            chunks.text, chunks.source_label,
-                            chunks.page_number, chunks.section_title,
-                            documents.filename
-                        FROM chunks
-                        JOIN documents ON documents.id = chunks.document_id
-                        WHERE chunks.knowledge_base_id = ?
-                        ORDER BY chunks.chunk_index ASC
-                        """,
-                        (kb_id,),
-                    ).fetchall()
-                    if chunk_dicts:
-                        rebuild_keyword_index(
-                            knowledge_base_id=kb_id,
-                            chunks=[dict(r) for r in chunk_dicts],
-                            debounce=False,
+                chunk_dicts = (
+                    connection.execute(
+                        select(
+                            chunks_table.c.id,
+                            chunks_table.c.knowledge_base_id,
+                            chunks_table.c.document_id,
+                            chunks_table.c.chunk_index,
+                            chunks_table.c.text,
+                            chunks_table.c.source_label,
+                            chunks_table.c.page_number,
+                            chunks_table.c.section_title,
+                            documents_table.c.filename,
                         )
-                finally:
-                    db_conn.close()
-        finally:
-            connection.close()
+                        .select_from(
+                            chunks_table.join(
+                                documents_table,
+                                documents_table.c.id == chunks_table.c.document_id,
+                            )
+                        )
+                        .where(chunks_table.c.knowledge_base_id == kb_id)
+                        .order_by(chunks_table.c.chunk_index.asc())
+                    )
+                    .mappings()
+                    .all()
+                )
+                if chunk_dicts:
+                    rebuild_keyword_index(
+                        knowledge_base_id=kb_id,
+                        chunks=[dict(r) for r in chunk_dicts],
+                        debounce=False,
+                    )
     except Exception:
         _logger.warning("Failed to rebuild keyword indexes on startup", exc_info=True)
 
 
 def _recover_stuck_documents() -> None:
     """将服务重启后卡在 running 状态的文档和 pending/running 任务标记为 failed。"""
+    now = datetime.now(UTC).isoformat()
     with connection_scope() as connection:
         cursor = connection.execute(
-            "UPDATE documents SET parse_status = 'failed', "
-            "error_message = 'Server restarted while task was running', "
-            "updated_at = datetime('now') "
-            "WHERE parse_status = 'running'"
+            update(documents_table)
+            .where(documents_table.c.parse_status == "running")
+            .values(
+                parse_status="failed",
+                error_message="Server restarted while task was running",
+                updated_at=now,
+            )
         )
         parse_failed = cursor.rowcount
         cursor = connection.execute(
-            "UPDATE documents SET index_status = 'failed', "
-            "error_message = 'Server restarted while task was running', "
-            "updated_at = datetime('now') "
-            "WHERE index_status = 'running'"
+            update(documents_table)
+            .where(documents_table.c.index_status == "running")
+            .values(
+                index_status="failed",
+                error_message="Server restarted while task was running",
+                updated_at=now,
+            )
         )
         index_failed = cursor.rowcount
         cursor = connection.execute(
-            "UPDATE tasks SET status = 'failed', "
-            "error_message = 'Server restarted while task was running', "
-            "updated_at = datetime('now') "
-            "WHERE status IN ('pending', 'running')"
+            update(tasks_table)
+            .where(tasks_table.c.status.in_(("pending", "running")))
+            .values(
+                status="failed",
+                error_message="Server restarted while task was running",
+                updated_at=now,
+            )
         )
         task_failed = cursor.rowcount
     if parse_failed or index_failed or task_failed:
@@ -126,17 +150,20 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     # 注册任务队列处理器并启动 worker
     from .routers.documents import (
         _run_index_document_task,
+        _run_ingest_document_task,
         _run_parse_document_task,
     )
 
     tq = get_tq()
     tq.register_handler(TASK_PARSE, _run_parse_document_task)
     tq.register_handler(TASK_INDEX, _run_index_document_task)
+    tq.register_handler(TASK_INGEST, _run_ingest_document_task)
     tq.start()
 
     yield
 
     tq.stop()
+    dispose_engine()
     _logger.info("Shutting down Knowledge Agent backend")
 
 # 创建 FastAPI 应用实例，并配置 CORS、请求限流、中间件和路由。
@@ -145,23 +172,27 @@ def create_app() -> FastAPI:
     app = FastAPI(title=settings.app_name, lifespan=lifespan)
 
     # CORS — allow_origins 通过 CORS_ORIGINS 环境变量配置（逗号分隔），默认 "*"
+    # 遵循规范：通配符 "*" 不与 allow_credentials=True 同时开启
     cors_origins = settings.cors_origins
     if cors_origins == "*":
         allow_origins = ["*"]
+        allow_credentials = False
     else:
-        allow_origins = [origin.strip() for origin in cors_origins.split(",") if origin.strip()]
+        allow_origins = [
+            origin.strip() for origin in cors_origins.split(",") if origin.strip()
+        ]
+        allow_credentials = True
 
     app.add_middleware(
         CORSMiddleware,
         allow_origins=allow_origins,
-        allow_credentials=True,
+        allow_credentials=allow_credentials,
         allow_methods=["*"],
         allow_headers=["*"],
     )
 
-    # Rate limiting — 默认 60 req/min per IP
-    # 使用纯 ASGI middleware 避免 BaseHTTPMiddleware 与 StreamingResponse 的兼容问题
-    from .rate_limit import RateLimiter
+    # Rate limiting — 默认 60 req/min per IP（支持反代头 X-Forwarded-For / X-Real-IP）
+    from .rate_limit import RateLimiter, get_client_ip
 
     _settings = get_settings()
     _limiter = RateLimiter(
@@ -174,7 +205,7 @@ def create_app() -> FastAPI:
     async def rate_limit_middleware(request: Request, call_next):
         if request.url.path in _skip_paths:
             return await call_next(request)
-        ip = request.client.host if request.client else "unknown"
+        ip = get_client_ip(request)
         if not _limiter.is_allowed(ip):
             return JSONResponse(
                 status_code=429,
@@ -197,13 +228,26 @@ def create_app() -> FastAPI:
     @app.middleware("http")
     async def enforce_max_upload(request: Request, call_next):
         content_length = request.headers.get("content-length")
-        if content_length and int(content_length) > settings.max_upload_bytes:
-            return JSONResponse(
-                status_code=413,
-                content={
-                    "detail": f"Request body too large. Maximum is {settings.max_upload_bytes} bytes."
-                },
-            )
+        if content_length is not None:
+            try:
+                size = int(content_length)
+            except ValueError:
+                return JSONResponse(
+                    status_code=400,
+                    content={"detail": "Invalid Content-Length header."},
+                )
+            if size < 0:
+                return JSONResponse(
+                    status_code=400,
+                    content={"detail": "Invalid Content-Length header."},
+                )
+            if size > settings.max_upload_bytes:
+                return JSONResponse(
+                    status_code=413,
+                    content={
+                        "detail": f"Request body too large. Maximum is {settings.max_upload_bytes} bytes."
+                    },
+                )
         return await call_next(request)
 
     app.include_router(auth.router)
@@ -227,14 +271,14 @@ def create_app() -> FastAPI:
         # 数据库
         try:
             with connection_scope() as conn:
-                conn.execute("SELECT 1")
+                conn.execute(text("SELECT 1"))
             checks["database"] = "ok"
         except Exception as exc:
             checks["database"] = f"error: {exc}"
 
         # ChromaDB
         try:
-            from .vector_store import ChromaVectorStore
+            from .services.vector_store import ChromaVectorStore
 
             store = ChromaVectorStore()
             store.client.list_collections()

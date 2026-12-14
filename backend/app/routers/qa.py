@@ -171,10 +171,12 @@ def answer_from_knowledge_base_stream(
             for token in tokens:
                 full_answer_parts.append(token)
                 yield f"data: {json.dumps({'type': 'token', 'content': token}, ensure_ascii=False)}\n\n"
-        except Exception:
+        except Exception as exc:
+            logger.exception("Error during answer streaming")
             # 流中断：仍然持久化已生成的部分答案，避免用户已看到的内容丢失
             answer_id = _persist(full_answer_parts)
-            yield f"data: {json.dumps({'type': 'error', 'message': 'Stream interrupted'})}\n\n"
+            err_msg = str(exc) if str(exc) else "Stream interrupted"
+            yield f"data: {json.dumps({'type': 'error', 'message': err_msg}, ensure_ascii=False)}\n\n"
             yield f"data: {json.dumps({'type': 'done', 'answer_id': answer_id})}\n\n"
             return
 

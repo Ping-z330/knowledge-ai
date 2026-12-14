@@ -1,18 +1,34 @@
 from datetime import UTC, datetime
-from sqlite3 import Connection, Row
 from uuid import uuid4
+
+from sqlalchemy import delete, func, insert, select, update
+from sqlalchemy.engine import Connection, RowMapping
+
+from ..database import documents_table
 
 
 def _now() -> str:
     return datetime.now(UTC).isoformat()
 
 
-def _to_dict(row: Row | None) -> dict | None:
+def _to_dict(row: RowMapping | None) -> dict | None:
     return dict(row) if row is not None else None
 
 
-# _recover_stuck_documents函数用于恢复那些在解析或索引过程中卡在“running”状态的文档，将它们的状态更新为“failed”，
-# 以便前端可以正确显示这些文档的状态，并且不会一直显示为正在处理
+_DOCUMENT_COLUMNS = (
+    documents_table.c.id,
+    documents_table.c.knowledge_base_id,
+    documents_table.c.filename,
+    documents_table.c.content_type,
+    documents_table.c.storage_path,
+    documents_table.c.parse_status,
+    documents_table.c.index_status,
+    documents_table.c.error_message,
+    documents_table.c.created_at,
+    documents_table.c.updated_at,
+)
+
+
 class DocumentRepository:
     def __init__(self, connection: Connection) -> None:
         self.connection = connection
@@ -20,124 +36,81 @@ class DocumentRepository:
     def list_for_knowledge_base(
         self, knowledge_base_id: str, *, limit: int = 50, offset: int = 0
     ) -> list[dict]:
-        rows = self.connection.execute(
-            """
-            SELECT
-                id,
-                knowledge_base_id,
-                filename,
-                content_type,
-                storage_path,
-                parse_status,
-                index_status,
-                error_message,
-                created_at,
-                updated_at
-            FROM documents
-            WHERE knowledge_base_id = ?
-            ORDER BY created_at DESC
-            LIMIT ? OFFSET ?
-            """,
-            (knowledge_base_id, limit, offset),
-        ).fetchall()
+        rows = (
+            self.connection.execute(
+                select(*_DOCUMENT_COLUMNS)
+                .where(documents_table.c.knowledge_base_id == knowledge_base_id)
+                .order_by(documents_table.c.created_at.desc())
+                .limit(limit)
+                .offset(offset)
+            )
+            .mappings()
+            .all()
+        )
         return [dict(row) for row in rows]
 
     def count_for_knowledge_base(self, knowledge_base_id: str) -> int:
-        row = self.connection.execute(
-            "SELECT COUNT(*) AS cnt FROM documents WHERE knowledge_base_id = ?",
-            (knowledge_base_id,),
-        ).fetchone()
-        return row["cnt"] if row else 0
+        count = self.connection.execute(
+            select(func.count())
+            .select_from(documents_table)
+            .where(documents_table.c.knowledge_base_id == knowledge_base_id)
+        ).scalar()
+        return int(count or 0)
 
     def list_pending_parse(self, knowledge_base_id: str) -> list[dict]:
-        rows = self.connection.execute(
-            """
-            SELECT
-                id,
-                knowledge_base_id,
-                filename,
-                content_type,
-                storage_path,
-                parse_status,
-                index_status,
-                error_message,
-                created_at,
-                updated_at
-            FROM documents
-            WHERE knowledge_base_id = ?
-              AND parse_status IN ('uploaded', 'failed')
-            ORDER BY created_at ASC
-            """,
-            (knowledge_base_id,),
-        ).fetchall()
+        rows = (
+            self.connection.execute(
+                select(*_DOCUMENT_COLUMNS)
+                .where(
+                    documents_table.c.knowledge_base_id == knowledge_base_id,
+                    documents_table.c.parse_status.in_(("uploaded", "failed")),
+                )
+                .order_by(documents_table.c.created_at.asc())
+            )
+            .mappings()
+            .all()
+        )
         return [dict(row) for row in rows]
 
     def list_pending_index(self, knowledge_base_id: str) -> list[dict]:
-        rows = self.connection.execute(
-            """
-            SELECT
-                id,
-                knowledge_base_id,
-                filename,
-                content_type,
-                storage_path,
-                parse_status,
-                index_status,
-                error_message,
-                created_at,
-                updated_at
-            FROM documents
-            WHERE knowledge_base_id = ?
-              AND parse_status = 'parsed'
-              AND index_status IN ('pending', 'failed')
-            ORDER BY created_at ASC
-            """,
-            (knowledge_base_id,),
-        ).fetchall()
+        rows = (
+            self.connection.execute(
+                select(*_DOCUMENT_COLUMNS)
+                .where(
+                    documents_table.c.knowledge_base_id == knowledge_base_id,
+                    documents_table.c.parse_status == "parsed",
+                    documents_table.c.index_status.in_(("pending", "failed")),
+                )
+                .order_by(documents_table.c.created_at.asc())
+            )
+            .mappings()
+            .all()
+        )
         return [dict(row) for row in rows]
 
     def list_parsed(self, knowledge_base_id: str) -> list[dict]:
-        rows = self.connection.execute(
-            """
-            SELECT
-                id,
-                knowledge_base_id,
-                filename,
-                content_type,
-                storage_path,
-                parse_status,
-                index_status,
-                error_message,
-                created_at,
-                updated_at
-            FROM documents
-            WHERE knowledge_base_id = ?
-              AND parse_status = 'parsed'
-            ORDER BY created_at ASC
-            """,
-            (knowledge_base_id,),
-        ).fetchall()
+        rows = (
+            self.connection.execute(
+                select(*_DOCUMENT_COLUMNS)
+                .where(
+                    documents_table.c.knowledge_base_id == knowledge_base_id,
+                    documents_table.c.parse_status == "parsed",
+                )
+                .order_by(documents_table.c.created_at.asc())
+            )
+            .mappings()
+            .all()
+        )
         return [dict(row) for row in rows]
 
     def get(self, document_id: str) -> dict | None:
-        row = self.connection.execute(
-            """
-            SELECT
-                id,
-                knowledge_base_id,
-                filename,
-                content_type,
-                storage_path,
-                parse_status,
-                index_status,
-                error_message,
-                created_at,
-                updated_at
-            FROM documents
-            WHERE id = ?
-            """,
-            (document_id,),
-        ).fetchone()
+        row = (
+            self.connection.execute(
+                select(*_DOCUMENT_COLUMNS).where(documents_table.c.id == document_id)
+            )
+            .mappings()
+            .first()
+        )
         return _to_dict(row)
 
     def create_uploaded(
@@ -151,33 +124,18 @@ class DocumentRepository:
         timestamp = _now()
         document_id = str(uuid4())
         self.connection.execute(
-            """
-            INSERT INTO documents (
-                id,
-                knowledge_base_id,
-                filename,
-                content_type,
-                storage_path,
-                parse_status,
-                index_status,
-                error_message,
-                created_at,
-                updated_at
+            insert(documents_table).values(
+                id=document_id,
+                knowledge_base_id=knowledge_base_id,
+                filename=filename,
+                content_type=content_type,
+                storage_path=storage_path,
+                parse_status="uploaded",
+                index_status="pending",
+                error_message=None,
+                created_at=timestamp,
+                updated_at=timestamp,
             )
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-            """,
-            (
-                document_id,
-                knowledge_base_id,
-                filename,
-                content_type,
-                storage_path,
-                "uploaded",
-                "pending",
-                None,
-                timestamp,
-                timestamp,
-            ),
         )
         created = self.get(document_id)
         if created is None:
@@ -192,12 +150,13 @@ class DocumentRepository:
         error_message: str | None = None,
     ) -> dict | None:
         self.connection.execute(
-            """
-            UPDATE documents
-            SET parse_status = ?, error_message = ?, updated_at = ?
-            WHERE id = ?
-            """,
-            (parse_status, error_message, _now(), document_id),
+            update(documents_table)
+            .where(documents_table.c.id == document_id)
+            .values(
+                parse_status=parse_status,
+                error_message=error_message,
+                updated_at=_now(),
+            )
         )
         return self.get(document_id)
 
@@ -209,16 +168,16 @@ class DocumentRepository:
         error_message: str | None = None,
     ) -> dict | None:
         self.connection.execute(
-            """
-            UPDATE documents
-            SET index_status = ?, error_message = ?, updated_at = ?
-            WHERE id = ?
-            """,
-            (index_status, error_message, _now(), document_id),
+            update(documents_table)
+            .where(documents_table.c.id == document_id)
+            .values(
+                index_status=index_status,
+                error_message=error_message,
+                updated_at=_now(),
+            )
         )
         return self.get(document_id)
 
-    # 更新文档的解析状态和索引状态，通常在解析和索引任务完成后调用，以便前端可以获取最新的状态信息
     def update_parse_and_index_status(
         self,
         document_id: str,
@@ -228,16 +187,14 @@ class DocumentRepository:
         error_message: str | None = None,
     ) -> dict | None:
         self.connection.execute(
-            """
-            UPDATE documents
-            SET
-                parse_status = ?,
-                index_status = ?,
-                error_message = ?,
-                updated_at = ?
-            WHERE id = ?
-            """,
-            (parse_status, index_status, error_message, _now(), document_id),
+            update(documents_table)
+            .where(documents_table.c.id == document_id)
+            .values(
+                parse_status=parse_status,
+                index_status=index_status,
+                error_message=error_message,
+                updated_at=_now(),
+            )
         )
         return self.get(document_id)
 
@@ -247,7 +204,9 @@ class DocumentRepository:
             return None
 
         self.connection.execute(
-            "DELETE FROM documents WHERE id = ? AND knowledge_base_id = ?",
-            (document_id, knowledge_base_id),
+            delete(documents_table).where(
+                documents_table.c.id == document_id,
+                documents_table.c.knowledge_base_id == knowledge_base_id,
+            )
         )
         return existing

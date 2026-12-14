@@ -81,21 +81,26 @@ class AgenticGraphTest(unittest.TestCase):
 
     def setUp(self):
         """替换所有外部依赖为 fake。"""
+        from app.agent import nodes
         from app.services import retrieval
 
         self._original_retrieve = retrieval.retrieve_chunks
+        self._original_nodes_retrieve = nodes.retrieve_chunks
         self.fake_vector_store = FakeVectorStore()
         self.fake_embedding = FakeEmbeddingProvider()
         self.fake_llm = FakeLLM()
 
     def tearDown(self):
+        from app.agent import nodes
         from app.services import retrieval
+
         retrieval.retrieve_chunks = self._original_retrieve
+        nodes.retrieve_chunks = self._original_nodes_retrieve
 
     def _patch_services(self):
         """用 fake 替换 retrieve_chunks 和 LLM providers。"""
+        from app.agent import nodes
         from app.services import retrieval
-        from app.services.retrieval import retrieve_chunks as original
 
         def fake_retrieve(*, knowledge_base_id, query, top_k=5, **kwargs):
             results = []
@@ -119,6 +124,7 @@ class AgenticGraphTest(unittest.TestCase):
             return results
 
         retrieval.retrieve_chunks = fake_retrieve
+        nodes.retrieve_chunks = fake_retrieve
 
     def test_simple_query_path(self) -> None:
         """简单查询：analyze→prepare→retrieve→merge→evaluate→generate（一跳）。"""

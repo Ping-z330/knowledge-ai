@@ -50,7 +50,9 @@ def rate_question_answer(
         if KnowledgeBaseRepository(connection).get(knowledge_base_id) is None:
             raise HTTPException(status_code=404, detail="Knowledge base not found")
         updated = QuestionAnswerRepository(connection).update_rating(
-            answer_id, payload.rating
+            answer_id,
+            payload.rating,
+            knowledge_base_id=knowledge_base_id,
         )
     if updated is None:
         raise HTTPException(status_code=404, detail="Question answer not found")

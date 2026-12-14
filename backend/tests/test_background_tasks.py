@@ -239,6 +239,64 @@ class BackgroundTaskRouteTest(unittest.TestCase):
         self.assertEqual(parsed_document["index_status"], "running")
         self.assertEqual(indexed_document["index_status"], "running")
 
+    def test_ingest_task_chains_parse_and_index(self) -> None:
+        from app.database import connection_scope
+        from app.repositories.chunks import ChunkRepository
+        from app.repositories.documents import DocumentRepository
+        from app.repositories.knowledge_bases import KnowledgeBaseRepository
+        from app.routers import documents as router_module
+        from app.schemas import KnowledgeBaseCreate
+        from app.services.chunker import TextChunk
+        from app.services.document_parser import ExtractedDocument
+        from app.services.indexing import IndexingResult
+
+        document_path = self.root / "guide.md"
+        document_path.write_text("# 标题\n\n正文内容", encoding="utf-8")
+
+        with connection_scope() as connection:
+            knowledge_base = KnowledgeBaseRepository(connection).create(
+                KnowledgeBaseCreate(name="产品库")
+            )
+            document = DocumentRepository(connection).create_uploaded(
+                knowledge_base_id=knowledge_base["id"],
+                filename="guide.md",
+                content_type="text/markdown",
+                storage_path=str(document_path),
+            )
+
+        original_delete = router_module.delete_document_vectors
+        original_parse = router_module.parse_document
+        original_chunk = router_module.chunk_document
+        original_index = router_module.index_document_chunks
+        original_rebuild = router_module.rebuild_keyword_index
+
+        router_module.delete_document_vectors = lambda **kwargs: None
+        router_module.parse_document = lambda path, filename: ExtractedDocument(sections=[])
+        router_module.chunk_document = lambda extracted: [
+            TextChunk(0, "正文内容", "guide.md", None, "标题")
+        ]
+        router_module.index_document_chunks = lambda **kwargs: IndexingResult(
+            vector_ids_by_chunk_id={
+                c["id"]: "chunk:" + c["id"] for c in kwargs["chunks"]
+            }
+        )
+        router_module.rebuild_keyword_index = lambda **kwargs: None
+        try:
+            router_module._run_ingest_document_task(knowledge_base["id"], document["id"])
+
+            with connection_scope() as connection:
+                updated = DocumentRepository(connection).get(document["id"])
+                chunks = ChunkRepository(connection).list_for_document(document["id"])
+            self.assertEqual(updated["parse_status"], "parsed")
+            self.assertEqual(updated["index_status"], "indexed")
+            self.assertEqual(len(chunks), 1)
+        finally:
+            router_module.delete_document_vectors = original_delete
+            router_module.parse_document = original_parse
+            router_module.chunk_document = original_chunk
+            router_module.index_document_chunks = original_index
+            router_module.rebuild_keyword_index = original_rebuild
+
 
 if __name__ == "__main__":
     unittest.main()

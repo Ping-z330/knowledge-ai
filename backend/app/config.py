@@ -48,6 +48,9 @@ class Settings(BaseSettings):
     cors_origins: str = "*"
     log_json: bool = False
     database_url: str = _default_database_url()
+    db_pool_size: int = 10
+    db_max_overflow: int = 20
+    db_pool_recycle: int = 3600
     storage_dir: Path = _default_storage_dir()
     chroma_dir: Path = _default_chroma_dir()
     max_upload_bytes: int = 50 * 1024 * 1024

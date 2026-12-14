@@ -49,6 +49,9 @@ jobs:
       - name: Type check
         run: npx vue-tsc --noEmit
 
+      - name: Run unit tests
+        run: npm test
+
       - name: Build
         run: npx vite build
 

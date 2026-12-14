@@ -31,6 +31,9 @@ class VectorStore:
     def delete_by_document(self, collection_name: str, document_id: str) -> None:
         raise NotImplementedError
 
+    def delete_collection(self, collection_name: str) -> None:
+        raise NotImplementedError
+
     def query(
         self,
         collection_name: str,
@@ -78,6 +81,15 @@ class ChromaVectorStore(VectorStore):
             collection.delete(where={"document_id": document_id})
         except Exception as exc:
             raise VectorStoreError(f"Failed to delete document vectors: {exc}") from exc
+
+    def delete_collection(self, collection_name: str) -> None:
+        try:
+            existing = {col.name for col in self.client.list_collections()}
+            if collection_name not in existing:
+                return
+            self.client.delete_collection(name=collection_name)
+        except Exception as exc:
+            raise VectorStoreError(f"Failed to delete vector collection: {exc}") from exc
 
     # 执行基于向量相似度的查询，首先获取或创建集合，然后调用查询接口获取与查询向量最相似的记录，并将结果封装成 VectorSearchResult 对象列表返回，如果查询过程中发生任何错误则捕获异常并抛出 VectorStoreError 异常
     def query(

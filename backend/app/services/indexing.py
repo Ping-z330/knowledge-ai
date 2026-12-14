@@ -138,5 +138,17 @@ def delete_document_vectors(
         raise IndexingError(str(exc)) from exc
 
 
+def delete_knowledge_base_vectors(
+    *,
+    knowledge_base_id: str,
+    vector_store: VectorStore | None = None,
+) -> None:
+    store = vector_store or ChromaVectorStore()
+    try:
+        store.delete_collection(_collection_name(knowledge_base_id))
+    except VectorStoreError as exc:
+        raise IndexingError(str(exc)) from exc
+
+
 def _collection_name(knowledge_base_id: str) -> str:
     return "kb_" + knowledge_base_id.replace("-", "_")

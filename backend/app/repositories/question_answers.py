@@ -1,14 +1,18 @@
 from datetime import UTC, datetime
 import json
-from sqlite3 import Connection, Row
 from uuid import uuid4
+
+from sqlalchemy import delete, func, insert, select, update
+from sqlalchemy.engine import Connection, RowMapping
+
+from ..database import question_answers_table
 
 
 def _now() -> str:
     return datetime.now(UTC).isoformat()
 
 
-def _to_dict(row: Row | None) -> dict | None:
+def _to_dict(row: RowMapping | None) -> dict | None:
     if row is None:
         return None
 
@@ -16,6 +20,19 @@ def _to_dict(row: Row | None) -> dict | None:
     item["sources"] = json.loads(item.pop("sources_json"))
     item["rating"] = item.get("rating")
     return item
+
+
+_QA_COLUMNS = (
+    question_answers_table.c.id,
+    question_answers_table.c.knowledge_base_id,
+    question_answers_table.c.conversation_id,
+    question_answers_table.c.question,
+    question_answers_table.c.answer,
+    question_answers_table.c.sources_json,
+    question_answers_table.c.top_k,
+    question_answers_table.c.rating,
+    question_answers_table.c.created_at,
+)
 
 
 class QuestionAnswerRepository:
@@ -29,45 +46,29 @@ class QuestionAnswerRepository:
         limit: int = 20,
         offset: int = 0,
     ) -> list[dict]:
-        rows = self.connection.execute(
-            """
-            SELECT
-                id,
-                knowledge_base_id,
-                conversation_id,
-                question,
-                answer,
-                sources_json,
-                top_k,
-                rating,
-                created_at
-            FROM question_answers
-            WHERE knowledge_base_id = ?
-            ORDER BY created_at DESC
-            LIMIT ? OFFSET ?
-            """,
-            (knowledge_base_id, limit, offset),
-        ).fetchall()
+        rows = (
+            self.connection.execute(
+                select(*_QA_COLUMNS)
+                .where(
+                    question_answers_table.c.knowledge_base_id == knowledge_base_id
+                )
+                .order_by(question_answers_table.c.created_at.desc())
+                .limit(limit)
+                .offset(offset)
+            )
+            .mappings()
+            .all()
+        )
         return [_to_dict(row) for row in rows if row is not None]
 
     def get(self, answer_id: str) -> dict | None:
-        row = self.connection.execute(
-            """
-            SELECT
-                id,
-                knowledge_base_id,
-                conversation_id,
-                question,
-                answer,
-                sources_json,
-                top_k,
-                rating,
-                created_at
-            FROM question_answers
-            WHERE id = ?
-            """,
-            (answer_id,),
-        ).fetchone()
+        row = (
+            self.connection.execute(
+                select(*_QA_COLUMNS).where(question_answers_table.c.id == answer_id)
+            )
+            .mappings()
+            .first()
+        )
         return _to_dict(row)
 
     def create(
@@ -84,29 +85,16 @@ class QuestionAnswerRepository:
         timestamp = _now()
         conv_id = conversation_id or None
         self.connection.execute(
-            """
-            INSERT INTO question_answers (
-                id,
-                knowledge_base_id,
-                conversation_id,
-                question,
-                answer,
-                sources_json,
-                top_k,
-                created_at
+            insert(question_answers_table).values(
+                id=answer_id,
+                knowledge_base_id=knowledge_base_id,
+                conversation_id=conv_id,
+                question=question,
+                answer=answer,
+                sources_json=json.dumps(sources, ensure_ascii=False),
+                top_k=top_k,
+                created_at=timestamp,
             )
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-            """,
-            (
-                answer_id,
-                knowledge_base_id,
-                conv_id,
-                question,
-                answer,
-                json.dumps(sources, ensure_ascii=False),
-                top_k,
-                timestamp,
-            ),
         )
         created = self.get(answer_id)
         if created is None:
@@ -114,46 +102,49 @@ class QuestionAnswerRepository:
         return created
 
     def list_by_conversation(self, conversation_id: str) -> list[dict]:
-        rows = self.connection.execute(
-            """
-            SELECT
-                id,
-                knowledge_base_id,
-                conversation_id,
-                question,
-                answer,
-                sources_json,
-                top_k,
-                rating,
-                created_at
-            FROM question_answers
-            WHERE conversation_id = ?
-            ORDER BY created_at ASC
-            """,
-            (conversation_id,),
-        ).fetchall()
+        rows = (
+            self.connection.execute(
+                select(*_QA_COLUMNS)
+                .where(question_answers_table.c.conversation_id == conversation_id)
+                .order_by(question_answers_table.c.created_at.asc())
+            )
+            .mappings()
+            .all()
+        )
         return [_to_dict(row) for row in rows if row is not None]
 
     def count_for_knowledge_base(self, knowledge_base_id: str) -> int:
-        row = self.connection.execute(
-            "SELECT COUNT(*) AS cnt FROM question_answers WHERE knowledge_base_id = ?",
-            (knowledge_base_id,),
-        ).fetchone()
-        return row["cnt"] if row else 0
+        count = self.connection.execute(
+            select(func.count())
+            .select_from(question_answers_table)
+            .where(question_answers_table.c.knowledge_base_id == knowledge_base_id)
+        ).scalar()
+        return int(count or 0)
 
-    def update_rating(self, answer_id: str, rating: int) -> dict | None:
-        self.connection.execute(
-            "UPDATE question_answers SET rating = ? WHERE id = ?",
-            (rating, answer_id),
+    def update_rating(
+        self,
+        answer_id: str,
+        rating: int,
+        *,
+        knowledge_base_id: str | None = None,
+    ) -> dict | None:
+        stmt = update(question_answers_table).where(
+            question_answers_table.c.id == answer_id
         )
+        if knowledge_base_id is not None:
+            stmt = stmt.where(
+                question_answers_table.c.knowledge_base_id == knowledge_base_id
+            )
+        result = self.connection.execute(stmt.values(rating=rating))
+        if result.rowcount == 0:
+            return None
         return self.get(answer_id)
 
     def delete(self, knowledge_base_id: str, answer_id: str) -> bool:
-        cursor = self.connection.execute(
-            """
-            DELETE FROM question_answers
-            WHERE id = ? AND knowledge_base_id = ?
-            """,
-            (answer_id, knowledge_base_id),
+        result = self.connection.execute(
+            delete(question_answers_table).where(
+                question_answers_table.c.id == answer_id,
+                question_answers_table.c.knowledge_base_id == knowledge_base_id,
+            )
         )
-        return cursor.rowcount > 0
+        return result.rowcount > 0

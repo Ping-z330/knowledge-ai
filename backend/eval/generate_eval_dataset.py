@@ -16,20 +16,27 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
 def generate_dataset(output_path: str = "eval_dataset.jsonl") -> None:
     """从 question_answers 表生成评估数据集。"""
-    from app.database import connect
+    from sqlalchemy import select
 
-    conn = connect()
-    try:
-        rows = conn.execute(
-            """
-            SELECT id, knowledge_base_id, question, answer, sources_json, rating
-            FROM question_answers
-            ORDER BY created_at DESC
-            LIMIT 200
-            """
-        ).fetchall()
-    finally:
-        conn.close()
+    from app.database import connection_scope, question_answers_table
+
+    with connection_scope() as conn:
+        rows = (
+            conn.execute(
+                select(
+                    question_answers_table.c.id,
+                    question_answers_table.c.knowledge_base_id,
+                    question_answers_table.c.question,
+                    question_answers_table.c.answer,
+                    question_answers_table.c.sources_json,
+                    question_answers_table.c.rating,
+                )
+                .order_by(question_answers_table.c.created_at.desc())
+                .limit(200)
+            )
+            .mappings()
+            .all()
+        )
 
     count = 0
     with open(output_path, "w", encoding="utf-8") as f:
