@@ -280,11 +280,11 @@ const handleEnter = (event: KeyboardEvent) => {
               type="button"
               class="composer-chip"
               :class="{ active: enableWebSearch }"
-              title="知识库证据不足时启用 DuckDuckGo 搜索"
+              title="知识库证据不足时自动联网补充"
               @click="emit('update:enableWebSearch', !enableWebSearch)"
             >
               <GlobalOutlined />
-              <span>联网回退</span>
+              <span>联网搜索</span>
             </button>
 
             <a-popover trigger="click" placement="topLeft">
