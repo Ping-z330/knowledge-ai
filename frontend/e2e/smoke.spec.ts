@@ -1,24 +1,58 @@
-import { expect, test } from '@playwright/test'
+import { expect, test, type Page } from '@playwright/test'
+
+const E2E_USERNAME = process.env.ADMIN_USERNAME || 'admin'
+const E2E_PASSWORD = process.env.ADMIN_PASSWORD || 'e2e-test-password'
+
+async function authenticatePage(page: Page) {
+  const resp = await page.request.post('/api/auth/login', {
+    data: { username: E2E_USERNAME, password: E2E_PASSWORD },
+  })
+  expect(resp.ok(), `E2E login failed with HTTP ${resp.status()}`).toBeTruthy()
+  const { access_token } = (await resp.json()) as { access_token: string }
+  await page.addInitScript((token: string) => {
+    localStorage.setItem('ka_jwt', token)
+  }, access_token)
+}
+
+async function waitForHomeReady(page: Page) {
+  const workspaceTitle = page.locator('.workspace-nav-title')
+  const onboarding = page.locator('.empty-onboarding')
+  await expect(workspaceTitle.or(onboarding)).toBeVisible()
+}
 
 test.describe('Knowledge Agent — Smoke Tests', () => {
+  test('unauthenticated visit redirects to login and signs in', async ({ page }) => {
+    await page.goto('/')
+    await expect(page).toHaveURL(/\/login/)
+    await expect(page.locator('.login-card')).toBeVisible()
+
+    await page.locator('.login-card input[type="text"]').fill(E2E_USERNAME)
+    await page.locator('.login-card input[type="password"]').fill(E2E_PASSWORD)
+    await page.locator('.login-card .ant-btn-primary').click()
+
+    await expect(page).not.toHaveURL(/\/login/)
+    await waitForHomeReady(page)
+  })
 
   test('landing page opens workspace or empty onboarding', async ({ page }) => {
+    await authenticatePage(page)
     await page.goto('/')
     // 有知识库时自动进入工作区，无知识库时展示极简空态引导
-    const workspaceTitle = page.locator('.workspace-nav-title')
-    const onboarding = page.locator('.empty-onboarding')
-    await expect(workspaceTitle.or(onboarding)).toBeVisible()
+    await waitForHomeReady(page)
   })
 
   test('create knowledge base', async ({ page }) => {
+    await authenticatePage(page)
     await page.goto('/')
+    await waitForHomeReady(page)
+
     // 点击侧栏 + 按钮打开创建弹窗
     await page.locator('.section-line-actions .ant-btn').first().click()
     await expect(page.locator('.ant-modal')).toBeVisible()
 
     // 填写名称并创建
     const name = `E2E-${Date.now()}`
-    await page.locator('.ant-modal input').fill(name)
+    await page.locator('.ant-modal input[placeholder="知识库名称"]').fill(name)
     await page.locator('.ant-modal .ant-btn-primary').click()
 
     // 等待跳转到对话页
@@ -28,10 +62,12 @@ test.describe('Knowledge Agent — Smoke Tests', () => {
   })
 
   test('workspace shows conversation tab by default', async ({ page }) => {
-    // 直接进入已存在的知识库
+    await authenticatePage(page)
     await page.goto('/')
+    await waitForHomeReady(page)
+
     const kbItem = page.locator('.kb-item').first()
-    if (await kbItem.count() === 0) {
+    if ((await kbItem.count()) === 0) {
       test.skip(true, 'No knowledge base available')
       return
     }
@@ -45,9 +81,12 @@ test.describe('Knowledge Agent — Smoke Tests', () => {
   })
 
   test('switch to conversation history tab', async ({ page }) => {
+    await authenticatePage(page)
     await page.goto('/')
+    await waitForHomeReady(page)
+
     const kbItem = page.locator('.kb-item').first()
-    if (await kbItem.count() === 0) {
+    if ((await kbItem.count()) === 0) {
       test.skip(true, 'No knowledge base available')
       return
     }
@@ -59,12 +98,16 @@ test.describe('Knowledge Agent — Smoke Tests', () => {
   })
 
   test('enter does not insert newline and shift-enter does', async ({ page }) => {
+    await authenticatePage(page)
     await page.goto('/')
+    await waitForHomeReady(page)
+
     await page.locator('.section-line-actions .ant-btn').first().click()
-    await page.locator('.ant-modal input').fill(`Keyboard-${Date.now()}`)
+    await page.locator('.ant-modal input[placeholder="知识库名称"]').fill(`Keyboard-${Date.now()}`)
     await page.locator('.ant-modal .ant-btn-primary').click()
 
     const textarea = page.locator('.conv-input-row textarea')
+    await expect(textarea).toBeVisible()
     await textarea.fill('hello')
     await textarea.press('Enter')
     await expect(textarea).toHaveValue('hello')
@@ -74,9 +117,12 @@ test.describe('Knowledge Agent — Smoke Tests', () => {
   })
 
   test('navigate to documents page', async ({ page }) => {
+    await authenticatePage(page)
     await page.goto('/')
+    await waitForHomeReady(page)
+
     const kbItem = page.locator('.kb-item').first()
-    if (await kbItem.count() === 0) {
+    if ((await kbItem.count()) === 0) {
       test.skip(true, 'No knowledge base available')
       return
     }
@@ -90,9 +136,11 @@ test.describe('Knowledge Agent — Smoke Tests', () => {
   })
 
   test('mobile sidebar toggle', async ({ page }) => {
+    await authenticatePage(page)
     // 模拟平板宽度
     await page.setViewportSize({ width: 768, height: 1024 })
     await page.goto('/')
+    await waitForHomeReady(page)
 
     // 汉堡按钮可见
     const toggle = page.locator('.sidebar-toggle')
@@ -110,5 +158,4 @@ test.describe('Knowledge Agent — Smoke Tests', () => {
     await page.locator('.sidebar-overlay').click()
     await expect(sidebar).not.toHaveClass(/open/)
   })
-
 })

@@ -59,6 +59,10 @@ jobs:
     needs: [backend, frontend]
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    env:
+      ADMIN_USERNAME: admin
+      ADMIN_PASSWORD: e2e-test-password
+      JWT_SECRET: e2e-test-jwt-secret-key-at-least-32-bytes
     defaults:
       run:
         working-directory: frontend
@@ -69,6 +73,8 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
+          cache: pip
+          cache-dependency-path: backend/requirements.txt
 
       - name: Install backend deps
         run: pip install -r ../backend/requirements.txt
